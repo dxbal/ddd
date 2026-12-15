@@ -1,0 +1,78 @@
+name: Gerar APK e AAB
+on:
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Preparar a chave de assinatura
+        env:
+          KEY_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEY_B64" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Crie os secrets KEYSTORE_BASE64 e KEYSTORE_PASSWORD (veja LEIA-ME_APK.md)"
+            exit 1
+          fi
+          printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/bandeira.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/bandeira.keystore" -storepass "$KEY_PASS" -alias bandeira3d
+
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf automake autopoint gettext libtool libltdl-dev \
+            pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev build-essential
+          pip install buildozer==1.6.0 cython==3.0.12 setuptools
+
+      - name: Compilar AAB e APK
+        env:
+          P4A_RELEASE_KEYSTORE: ${{ runner.temp }}/bandeira.keystore
+          P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          P4A_RELEASE_KEYALIAS: bandeira3d
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          buildozer -v android release
+          APP_ANDROID_RELEASE_ARTIFACT=apk buildozer -v android release
+          ls -lh bin/
+          test -n "$(ls bin/*.aab)" && test -n "$(ls bin/*.apk)"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Bandeira3D-apk-aab
+          path: |
+            bin/*.apk
+            bin/*.aab
+          if-no-files-found: error
+
+      - name: Preparar projeto do Android Studio
+        run: |
+          DIST=$(dirname "$(find .buildozer/android/platform -path '*/dists/bandeira3d/build.gradle' | head -n1)")
+          test -f "$DIST/build.gradle"
+          rsync -aL --exclude build --exclude .gradle --exclude local.properties "$DIST/" android_studio_project/
+          # tira a assinatura do robo: no Android Studio voce escolhe a chave na hora
+          python3 - <<'PY'
+          import re
+          p = "android_studio_project/build.gradle"
+          s = open(p).read()
+          s, a = re.subn(r"signingConfigs \{\s*release \{.*?\}\s*\}", "", s, flags=re.S)
+          s, b = re.subn(r"signingConfig signingConfigs\.release", "", s)
+          assert a == 1 and b == 1, (a, b)
+          open(p, "w").write(s)
+          PY
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Bandeira3D-android-studio
+          path: android_studio_project/
+          if-no-files-found: error
